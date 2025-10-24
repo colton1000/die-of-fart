@@ -1,0 +1,858 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Die of Death Mini</title>
+<style>
+  :root{--bg:#111;--panel:#1b1b1b;--accent:#d53;}
+  html,body{height:100%;margin:0;background:linear-gradient(#000,#0a0a0a);font-family:system-ui,sans-serif;color:#eee}
+  #container{display:flex;height:100vh;align-items:center;justify-content:center;}
+  #ui{position:absolute;left:12px;top:12px;background:rgba(0,0,0,0.5);padding:10px;border-radius:8px}
+  #startScreen{width:840px;height:560px;background:linear-gradient(#222,#111);border-radius:10px;padding:18px;box-shadow:0 8px 30px rgba(0,0,0,.7);display:flex;flex-direction:column}
+  h1{margin:0 0 12px 0;font-size:28px;color:var(--accent)}
+  .row{display:flex;gap:12px;margin-bottom:12px}
+  button{background:var(--panel);border:1px solid #333;color:#fff;padding:8px 12px;border-radius:6px;cursor:pointer}
+  button.primary{background:var(--accent);color:#111;font-weight:700}
+  #gameArea{display:none;flex-direction:column;align-items:center}
+  canvas{background:#0c0c0c;border-radius:8px;box-shadow:inset 0 0 0 4px rgba(255,255,255,0.02);image-rendering:pixelated;}
+  .panel{background:linear-gradient(#111,#0d0d0d);padding:8px;border-radius:8px;display:flex;gap:8px;align-items:center}
+  .ability{padding:6px 8px;border-radius:6px;background:#222;border:1px solid #222}
+  .ability.disabled{opacity:.4}
+  #log{height:90px;width:840px;margin-top:10px;overflow:auto;background:#070707;padding:8px;border-radius:6px;font-size:13px}
+  .small{font-size:13px;color:#ccc}
+</style>
+</head>
+<body>
+<div id="container">
+  <div id="startScreen">
+    <h1>Die of Death Mini</h1>
+    <div class="row">
+      <div style="flex:1">
+        <div class="panel" style="flex-direction:column;align-items:flex-start">
+          <div class="small">Choose role</div>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <button id="chooseKiller">Play Pursuer (killer)</button>
+            <button id="chooseSurvivor" class="primary">Play Survivor</button>
+            <button id="spectate">Spectate (watch AI)</button>
+          </div>
+        </div>
+      </div>
+      <div style="width:340px">
+        <div class="panel" style="flex-direction:column;align-items:flex-start">
+          <div class="small">Round options</div>
+          <label class="small" style="margin-top:8px"><input type="checkbox" id="showAbilityNames" checked> Show ability names</label>
+          <div style="height:8px"></div>
+          <button id="startRound" class="primary">Start round</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="row" style="flex:1">
+      <div style="flex:1" class="panel">
+        <div style="flex:1">
+          <div class="small">Rules summary</div>
+          <ul style="margin:6px 0 0 18px">
+            <li>Survivors pick 3 random decks each with 2 abilities.</li>
+            <li>Abilities: Taunt (invert killer controls on close hit), Banana Peel (stun), Revolver (shoot/reload), Caretaker (heal attract).</li>
+            <li>Pursuer has M1 (20 dmg), Roar (slow), Lunge (40 dmg), Invisibility.</li>
+            <li>CPU survivors use AI to decide movement and ability use.</li>
+          </ul>
+        </div>
+      </div>
+      <div style="width:300px" class="panel">
+        <div>
+          <div class="small">Status</div>
+          <div id="statusText" style="margin-top:8px">Role: <b id="roleLabel">Survivor</b></div>
+          <div style="height:6px"></div>
+          <div class="small">Survivor decks (sample) - will be randomized at round start</div>
+          <div id="deckPreview" style="margin-top:8px;font-size:13px;color:#ddd">---</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="log" aria-live="polite"></div>
+  </div>
+
+  <div id="gameArea">
+    <div style="display:flex;gap:10px;align-items:flex-start">
+      <canvas id="game" width="840" height="560"></canvas>
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div class="panel" style="flex-direction:column;width:260px">
+          <div class="small">Player Info</div>
+          <div id="playerPanel" style="margin-top:6px"></div>
+        </div>
+        <div class="panel" style="flex-direction:column;width:260px">
+          <div class="small">Round Controls</div>
+          <div style="margin-top:6px;display:flex;gap:6px">
+            <button id="useAbility">Use ability (E)</button>
+            <button id="reloadBtn">Reload (R)</button>
+            <button id="toggleInvis">Toggle Invisibility (Q)</button>
+          </div>
+          <div style="height:8px"></div>
+          <div class="small">Hints</div>
+          <div class="small">Survivor movement WASD, Killer movement arrow keys</div>
+        </div>
+      </div>
+    </div>
+    <div id="log" style="width:840px;margin-top:12px"></div>
+  </div>
+</div>
+
+<script>
+/* Die of Death Mini - Single file game
+   - Warning: simplified, meant as prototype
+*/
+
+// ----- Utilities -----
+const rand = (a,b)=>Math.random()*(b-a)+a;
+const randInt = (a,b)=>Math.floor(rand(a,b+1));
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const logEl = (txt)=>{ const logs=document.querySelectorAll('#log'); logs.forEach(l=>{l.innerHTML = '<div>'+txt+'</div>'+l.innerHTML;}); };
+
+// ----- Game config -----
+const CONFIG = {
+  canvasW: 840, canvasH:560,
+  survivorCount: 8,
+  survivorMaxHp: 200,
+  pursuerMaxHp: 200,
+  survivorSpeed: 1.6,
+  pursuerSpeed: 2.0,
+  closeRange: 36,
+};
+function clampPointInArena(pt){
+  if(!pt) return pt;
+  pt.x = clamp(pt.x, 12, CONFIG.canvasW - 12);
+  pt.y = clamp(pt.y, 80, CONFIG.canvasH - 12);
+  return pt;
+}
+// returns a small vector {x,y} pushing entity away from walls and obstacles
+function wallAndObstacleRepulsion(ent){
+  const power = 1.0;          // base strength of repulsion
+  const range = 60;           // effective distance to start repelling
+  let rx = 0, ry = 0;
+
+  // arena walls (using same clamps as elsewhere)
+  const leftDist = ent.x - 12;
+  if(leftDist < range) rx += (range - leftDist) / range * power;
+
+  const rightDist = (CONFIG.canvasW - 12) - ent.x;
+  if(rightDist < range) rx -= (range - rightDist) / range * power;
+
+  const topDist = ent.y - 12; // allow survivors to wander above 80 normally but still repel near top
+  if(topDist < range) ry += (range - topDist) / range * power;
+
+  const bottomDist = (CONFIG.canvasH - 12) - ent.y;
+  if(bottomDist < range) ry -= (range - bottomDist) / range * power;
+
+  // rectangular obstacles placed in render() at positions: for(let i=0;i<5;i++){ x=120+i*120, y=220, w=40, h=120 }
+  for(let i=0;i<5;i++){
+    const ox = 120 + i*120, oy = 220, ow = 40, oh = 120;
+    // nearest point on rect to entity
+    const nx = clamp(ent.x, ox, ox+ow);
+    const ny = clamp(ent.y, oy, oy+oh);
+    const dx = ent.x - nx, dy = ent.y - ny;
+    const d = Math.hypot(dx,dy);
+    const obsRange = 48;
+    if(d > 0 && d < obsRange){
+      const strength = (obsRange - d) / obsRange * 1.6; // obstacle repulsion stronger
+      rx += (dx / d) * strength;
+      ry += (dy / d) * strength;
+    }
+  }
+
+  return {x: rx, y: ry};
+}
+// Maps with obstacles, spawns and gimmicks
+const MAPS = [
+  {
+    id: 'arena_small',
+    name: 'Arena (default)',
+    description: 'Small central arena with pillars.',
+    obstacles: [{x:120,y:220,w:40,h:120},{x:240,y:220,w:40,h:120},{x:360,y:220,w:40,h:120},{x:480,y:220,w:40,h:120},{x:600,y:220,w:40,h:120}],
+    survivorSpawns: [{x:80,y:CONFIG.canvasH-80},{x:200,y:CONFIG.canvasH-80},{x:320,y:CONFIG.canvasH-80}],
+    pursuerSpawn: {x:CONFIG.canvasW/2,y:100},
+    gimmicks: []
+  },
+  {
+    id: 'warehouse',
+    name: 'Warehouse',
+    description: 'Bigger map with crates and a banana slick zone.',
+    obstacles: [{x:120,y:120,w:40,h:200},{x:260,y:80,w:40,h:160},{x:400,y:120,w:40,h:200},{x:540,y:80,w:40,h:160},{x:680,y:120,w:40,h:200}],
+    survivorSpawns: [{x:60,y:CONFIG.canvasH-90},{x:180,y:CONFIG.canvasH-120},{x:320,y:CONFIG.canvasH-100}],
+    pursuerSpawn: {x:CONFIG.canvasW/2,y:90},
+    gimmicks: [{ type:'slippery', x: 220, y: CONFIG.canvasH-260, w: 160, h: 80, strength: 1.6, name:'Banana Field'}]
+  },
+  {
+    id: 'mansion',
+    name: 'Mansion',
+    description: 'Rooms and a caretaking beacon.',
+    obstacles: [{x:60,y:140,w:240,h:24},{x:520,y:140,w:240,h:24},{x:260,y:220,w:320,h:24}],
+    survivorSpawns: [{x:120,y:CONFIG.canvasH-70},{x:320,y:CONFIG.canvasH-70},{x:520,y:CONFIG.canvasH-70}],
+    pursuerSpawn: {x:CONFIG.canvasW/2,y:70},
+    gimmicks: [{ type:'beacon', x: CONFIG.canvasW/2-32, y: CONFIG.canvasH/2-32, w:64, h:64, healPerSec:6, name:'Caretaker Beacon'}]
+  },
+  {
+    id: 'portal_lab',
+    name: 'Portal Lab',
+    description: 'Teleporter pads move players across map.',
+    obstacles: [{x:360,y:180,w:120,h:24}],
+    survivorSpawns: [{x:80,y:CONFIG.canvasH-60},{x:220,y:CONFIG.canvasH-60},{x:540,y:CONFIG.canvasH-60}],
+    pursuerSpawn: {x:CONFIG.canvasW/2,y:90},
+    gimmicks: [
+      { type:'teleport', x:80,y:120,w:48,h:48, linkTo:{x:720,y:420}, cooldown:6, name:'Teleporter A'},
+      { type:'teleport', x:720,y:420,w:48,h:48, linkTo:{x:80,y:120}, cooldown:6, name:'Teleporter B'}
+    ]
+  }
+];
+
+// ----- Ability definitions -----
+const ABILITIES = {
+  taunt: {
+    name:'Taunt',
+    desc:'If you hit killer in close range, invert killer controls for 4s',
+    cooldown:8,
+    use(surv, ctx){
+      if(surv.cooldowns.taunt>0) return false;
+      surv.cooldowns.taunt = this.cooldown;
+      // check if killer in close range
+      if(distance(surv, ctx.pursuer) <= CONFIG.closeRange+6){
+        ctx.pursuer.status.inverted = 4.0;
+        logEl('Taunt succeeded: killer controls inverted');
+      } else {
+        logEl('Taunt used but missed');
+      }
+      return true;
+    }
+  },
+  peelslip: {
+    name:'Banana Peel',
+    desc:'Slip the killer, stunning for 2s if hit',
+    cooldown:10,
+    use(surv, ctx){
+      if(surv.cooldowns.peelslip>0) return false;
+      surv.cooldowns.peelslip = this.cooldown;
+      if(distance(surv, ctx.pursuer) <= CONFIG.closeRange+6){
+        ctx.pursuer.status.stunned = 2.0;
+        logEl('Banana Peel successful: killer stunned');
+      } else {
+        logEl('Banana Peel missed');
+      }
+      return true;
+    }
+  },
+  revolver: {
+    name:'Revolver',
+    desc:'Shoot the killer; one shot, must reload to shoot again',
+    cooldown:0,
+    use(surv, ctx){
+      // revolver uses ammo stored on survivor
+      if(surv.revolverAmmo === undefined) surv.revolverAmmo = 1;
+      if(surv.revolverAmmo <= 0){
+        logEl('Click — need reload');
+        return false;
+      }
+      // shot
+      surv.revolverAmmo--;
+      if(distance(surv, ctx.pursuer) <= 240){ // range
+        ctx.pursuer.hp -= 25;
+        logEl('Revolver hit pursuer for 25 damage');
+      } else {
+        logEl('Revolver shot missed (out of range)');
+      }
+      return true;
+    },
+    reload(surv){
+      surv.revolverAmmo = 1;
+      logEl('Revolver reloaded');
+    }
+  },
+  caretaker: {
+    name:'Caretaker',
+    desc:'Heal low HP survivor; attract low HP survivors to follow you',
+    cooldown:12,
+    use(surv, ctx){
+      if(surv.cooldowns.caretaker>0) return false;
+      surv.cooldowns.caretaker = this.cooldown;
+      // heal an allied low HP
+      let target = null;
+      let best = 9999;
+      for(let s of ctx.survivors){
+        if(s === surv) continue;
+        if(s.hp < CONFIG.survivorMaxHp * 0.5){
+          const d = distance(surv, s);
+          if(d < best){ best = d; target = s; }
+        }
+      }
+      if(target && best <= 80){
+        target.hp = clamp(target.hp + 35, 0, CONFIG.survivorMaxHp);
+        logEl('Caretaker healed a low HP survivor by 35');
+      } else {
+        logEl('Caretaker used; attracts low HP survivors');
+      }
+      // flag to attract nearby low HP survivors
+      surv.status.attractor = 6.0;
+      return true;
+    }
+  }
+};
+
+// deck generation: each deck has two different abilities
+const AB_KEYS = Object.keys(ABILITIES);
+function genDeck(){
+  let a = AB_KEYS[randInt(0,AB_KEYS.length-1)];
+  let b;
+  do{ b = AB_KEYS[randInt(0,AB_KEYS.length-1)]; } while(b===a);
+  return [a,b];
+}
+
+// ----- Entities -----
+class Entity {
+  constructor(x,y){ this.x=x; this.y=y; this.vx=0; this.vy=0; this.hp=100; }
+}
+
+function createSurvivor(id, x,y, isPlayer=false){
+  const s = new Entity(x,y);
+  s.id = id;
+  s.isPlayer = isPlayer;
+  s.hp = CONFIG.survivorMaxHp;
+  s.speed = CONFIG.survivorSpeed;
+  s.radius = 10;
+  s.decks = [genDeck(), genDeck(), genDeck()];
+  s.chosenDeck = 0;
+  s.cooldowns = {taunt:0, peelslip:0, caretaker:0};
+  s.revolverAmmo = 1;
+  s.status = {stunned:0, attract:0, busy:0, attractor:0};
+  s.intent = {moveTo:null};
+  return s;
+}
+
+function createPursuer(x,y, isPlayer=false){
+  const p = new Entity(x,y);
+  p.isPlayer = isPlayer;
+  p.hp = CONFIG.pursuerMaxHp;
+  p.speed = CONFIG.pursuerSpeed;
+  p.radius = 16;
+  p.status = {invisible:0, stunned:0, inverted:0, slow:0};
+  p.abilities = {m1:0, roar:0, lunge:0, invis:0}; // cooldowns
+  p.facing = {x:1,y:0};
+  return p;
+}
+
+// ----- Game state -----
+const state = {
+  mode: 'menu', // menu, running
+  role: 'survivor', // chosen role
+  playerSurvivorIdx:0,
+  survivors: [],
+  pursuer: null,
+  keys: {},
+  lastTime: performance.now(),
+  showAbilityNames: true,
+  tick:0,
+};
+
+// ----- Input -----
+window.addEventListener('keydown', e => { state.keys[e.key.toLowerCase()] = true; });
+window.addEventListener('keyup', e => { state.keys[e.key.toLowerCase()] = false; });
+
+// UI wiring
+document.getElementById('chooseKiller').onclick = ()=>{ state.role='killer'; document.getElementById('roleLabel').textContent='Pursuer'; };
+document.getElementById('chooseSurvivor').onclick = ()=>{ state.role='survivor'; document.getElementById('roleLabel').textContent='Survivor'; };
+document.getElementById('spectate').onclick = ()=>{ state.role='spectate'; document.getElementById('roleLabel').textContent='Spectator'; };
+document.getElementById('showAbilityNames').onchange = (e)=> state.showAbilityNames = e.target.checked;
+document.getElementById('startRound').onclick = startRound;
+document.getElementById('useAbility').onclick = ()=> playerUseAbility();
+document.getElementById('reloadBtn').onclick = ()=> playerReload();
+document.getElementById('toggleInvis').onclick = ()=> playerToggleInvis();
+
+function startRound(){
+  // init entities
+  state.survivors = [];
+  const spacing = 120;
+  for(let i=0;i<CONFIG.survivorCount;i++){
+    const sx = 80 + (i*spacing);
+    const sy = CONFIG.canvasH - 80;
+    state.survivors.push(createSurvivor(i, sx, sy, state.role==='survivor' && i===0));
+  }
+  // set player index 0 survivor if survivor role
+  state.playerSurvivorIdx = 0;
+  state.pursuer = createPursuer(CONFIG.canvasW/2, 100, state.role==='killer');
+  if(state.role==='killer'){
+    // make player killer; survivors AI
+    state.survivors[0].isPlayer = false;
+  } else if(state.role==='survivor'){
+    state.survivors[0].isPlayer = true;
+  } else {
+    // spectator: no players
+    for(let s of state.survivors) s.isPlayer=false;
+    state.pursuer.isPlayer = false;
+  }
+  // reset logs
+  document.querySelectorAll('#log').forEach(l=>l.innerHTML='<div>Round started</div>');
+  // preview decks in start panel (for user reading)
+  const preview = state.survivors[0].decks.map((d,idx)=>`Deck ${idx+1}: ${ABILITIES[d[0]].name}, ${ABILITIES[d[1]].name}`).join('<br>');
+  document.getElementById('deckPreview').innerHTML = preview;
+  // show game area
+  document.getElementById('startScreen').style.display='none';
+  document.getElementById('gameArea').style.display='flex';
+  state.mode='running';
+  state.lastTime = performance.now();
+  requestAnimationFrame(loop);
+}
+
+// ----- Player actions -----
+function playerUseAbility(){
+  if(state.mode!=='running') return;
+  if(state.role==='survivor' && state.survivors[0].isPlayer){
+    const surv = state.survivors[0];
+    const deck = surv.decks[surv.chosenDeck];
+    // pick first ability of deck to use by default; rotate usage could be extended
+    const abKey = deck[0];
+    const ab = ABILITIES[abKey];
+    if(abKey==='revolver'){
+      if(ab.use(surv, state)){}
+    } else {
+      if(ab.use(surv,state)){}
+    }
+  } else if(state.role==='killer' && state.pursuer.isPlayer){
+    // killer primary attack
+    performPursuerM1();
+  }
+}
+
+function playerReload(){
+  if(state.mode!=='running') return;
+  if(state.role==='survivor' && state.survivors[0].isPlayer){
+    ABILITIES.revolver.reload(state.survivors[0]);
+  }
+}
+function playerToggleInvis(){
+  if(state.mode!=='running') return;
+  if(state.role==='killer' && state.pursuer.isPlayer){
+    state.pursuer.status.invisible = 6.0;
+    logEl('Pursuer turned invisible');
+  }
+}
+
+// ----- Pursuer actions -----
+function performPursuerM1(){
+  const p = state.pursuer;
+  // attack nearest survivor in front (range)
+  let target = null; let best=1e9;
+  for(let s of state.survivors){
+    if(s.hp<=0) continue;
+    const d = distance(p,s);
+    if(d < best){ best = d; target = s; }
+  }
+  if(target && best <= CONFIG.closeRange+8){
+    target.hp -= 20;
+    logEl('Pursuer M1 hit survivor for 20');
+  } else {
+    logEl('Pursuer M1 missed');
+  }
+}
+function performPursuerLunge(){
+  const p = state.pursuer;
+  p.abilities.lunge = 8.0;
+  // lunge forward quickly for a short time: handled in update physics
+  logEl('Pursuer lunged');
+}
+function performPursuerRoar(){
+  const p = state.pursuer;
+  p.abilities.roar = 12.0;
+  // apply slow to survivors in range
+  for(let s of state.survivors){
+    if(s.hp<=0) continue;
+    if(distance(p,s) <= 140){
+      s.status.slow = 3.0;
+    }
+  }
+  logEl('Pursuer roared, survivors slowed if in range');
+}
+function performPursuerInvis(){
+  const p = state.pursuer;
+  p.abilities.invis = 20.0;
+  p.status.invisible = 6.0;
+  logEl('Pursuer used invisibility');
+}
+
+// ----- AI for survivors -----
+function survivorAI(s){
+  if(s.hp<=0) return;
+  // if low hp and someone is caretaker with attractor flag, go to them
+  let attracted = null;
+  for(let other of state.survivors){
+    if(other.status.attractor > 0 && other.hp < CONFIG.survivorMaxHp*0.9){
+      attracted = other; break;
+    }
+  }
+  if(attracted && s.hp < CONFIG.survivorMaxHp*0.7){
+    // move towards attractor
+    s.intent.moveTo = clampPointInArena({x:attracted.x, y:attracted.y});
+    return;
+  }
+  // chased behavior: flee while avoiding walls/obstacles and use abilities opportunistically
+const p = state.pursuer;
+const d = distance(s,p);
+if(d < 120){
+  // try to use defensive abilities if off cooldown and in close range or ranged conditions
+  const deck = s.decks[s.chosenDeck];
+  for(const k of deck){
+    if(k === 'peelslip' && s.cooldowns.peelslip <= 0 && d <= CONFIG.closeRange + 8){
+      ABILITIES.peelslip.use(s, state); return;
+    }
+    if(k === 'taunt' && s.cooldowns.taunt <= 0 && d <= CONFIG.closeRange + 8){
+      ABILITIES.taunt.use(s, state); return;
+    }
+    if(k === 'revolver' && s.revolverAmmo > 0){
+      ABILITIES.revolver.use(s, state); return;
+    }
+  }
+
+  // flee vector from pursuer
+  const dx = s.x - p.x;
+  const dy = s.y - p.y;
+  let fleeX = dx, fleeY = dy;
+  const fleeLen = Math.hypot(fleeX, fleeY) || 1;
+  fleeX /= fleeLen; fleeY /= fleeLen;
+
+  // repulsion from walls and obstacles
+  const rep = wallAndObstacleRepulsion(s);
+
+  // blend flee and repulsion
+  const wFlee = 1.0, wRep = 1.6;
+  let nx = fleeX * wFlee + rep.x * wRep;
+  let ny = fleeY * wFlee + rep.y * wRep;
+  const nlen = Math.hypot(nx, ny) || 1;
+  nx /= nlen; ny /= nlen;
+
+  // pick a target point along this direction and clamp it inside arena
+  const desiredDist = 120;
+  const tx = clamp(s.x + nx * desiredDist, 12, CONFIG.canvasW - 12);
+  const ty = clamp(s.y + ny * desiredDist, 80, CONFIG.canvasH - 12);
+
+  s.intent.moveTo = clampPointInArena({x: tx, y: ty});
+  return;
+}
+  // roam or help low hp allies if caretaker
+  const deck = s.decks[s.chosenDeck];
+  if(deck.includes('caretaker')){
+    // if ally low HP and close enough, use caretaker
+    for(const other of state.survivors){
+      if(other.hp < CONFIG.survivorMaxHp*0.5 && other !== s && distance(s,other) < 80 && s.cooldowns.caretaker<=0){
+        ABILITIES.caretaker.use(s,state);
+        return;
+      }
+    }
+  }
+  // otherwise roam around center
+  if(!s.intent.moveTo || Math.random()<0.005)  s.intent.moveTo = clampPointInArena({x: rand(80, CONFIG.canvasW-80), y: rand(120, CONFIG.canvasH-80)});
+}
+
+// ----- Update loop -----
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+function loop(ts){
+  const dt = Math.min(0.06, (ts - state.lastTime) / 1000);
+  state.lastTime = ts;
+  if(state.mode==='running'){
+    update(dt);
+    render();
+    state.tick += dt;
+  }
+  requestAnimationFrame(loop);
+}
+
+function update(dt){
+  // update cooldowns and statuses
+  for(const s of state.survivors){
+    // cooldowns
+    for(const k in s.cooldowns) if(s.cooldowns[k] > 0) s.cooldowns[k] = Math.max(0, s.cooldowns[k]-dt);
+    // status timers
+    if(s.status.stunned > 0) s.status.stunned = Math.max(0, s.status.stunned - dt);
+    if(s.status.attractor > 0) s.status.attractor = Math.max(0, s.status.attractor - dt);
+    // speed modifier
+    s.currSpeed = s.speed * (s.status.slow ? 0.6 : 1) * (s.status.stunned ? 0 : 1);
+  }
+  const p = state.pursuer;
+  for(const k in p.abilities) if(p.abilities[k] > 0) p.abilities[k] = Math.max(0, p.abilities[k] - dt);
+  for(const s of state.survivors) if(s.status.attractor>0) s.status.attractor=Math.max(0,s.status.attractor-dt);
+
+  // pursuer status
+  if(p.status.invisible > 0) p.status.invisible = Math.max(0, p.status.invisible - dt);
+  if(p.status.stunned > 0) p.status.stunned = Math.max(0, p.status.stunned - dt);
+  if(p.status.inverted > 0) p.status.inverted = Math.max(0, p.status.inverted - dt);
+
+  // handle player inputs (movement)
+  if(state.role==='survivor' && state.survivors[0].isPlayer){
+    const s = state.survivors[0];
+    handleSurvivorControls(s,dt);
+  }
+  if(state.role==='killer' && p.isPlayer){
+    handlePursuerControls(p,dt);
+  } else if(!p.isPlayer){
+    // AI pursuer: simple chase nearest survivor
+    aiPursuer(p,dt);
+  }
+
+  // AI survivors
+  for(const s of state.survivors){
+    if(!s.isPlayer) survivorAI(s);
+    // movement toward intent
+    if(s.status.stunned>0) continue;
+    if(s.intent.moveTo){
+      const dx = s.intent.moveTo.x - s.x;
+      const dy = s.intent.moveTo.y - s.y;
+      const dist = Math.hypot(dx,dy);
+      if(dist > 4){
+        s.x += (dx/dist) * s.currSpeed * 60 * dt;
+        s.y += (dy/dist) * s.currSpeed * 60 * dt;
+        s.x = clamp(s.x, 12, CONFIG.canvasW-12);
+        s.y = clamp(s.y, 80, CONFIG.canvasH-12);
+
+      } else {
+        s.intent.moveTo = null;
+      }
+    }
+  }
+
+  // pursuer lunge movement handling (if lunge cooldown set)
+  if(p.abilities.lunge > 0){
+    // move faster forward towards nearest survivor briefly
+    let target = nearestAliveSurvivor();
+    if(target){
+      const dx = target.x - p.x, dy = target.y - p.y;
+      const d = Math.hypot(dx,dy);
+      if(d>0){
+        p.x += (dx/d) * p.speed * 3.0 * 60 * dt;
+        p.y += (dy/d) * p.speed * 3.0 * 60 * dt;
+        p.x = clamp(p.x, 12, CONFIG.canvasW-12);
+        p.y = clamp(p.y, 12, CONFIG.canvasH-12);
+      }
+      // check hit
+      if(distance(p,target) <= CONFIG.closeRange+10){
+        target.hp -= 40;
+        logEl('Pursuer lunge hit for 40');
+        p.abilities.lunge = 0;
+      }
+    }
+  }
+
+  // collisions: pursuer with survivors for M1 auto-damage if close and not stunned
+  for(const s of state.survivors){
+    if(s.hp<=0) continue;
+    if(p.status.stunned>0) continue;
+    if(distance(p,s) <= CONFIG.closeRange + s.radius){
+      // auto-nudge survivor and maybe damage if killer is controlled and pressing attack keys (handled by player)
+    }
+  }
+
+  // attractor behavior: survivors attracted follow caretaker if attract flag set
+  for(const s of state.survivors){
+    if(s.status.attractor>0){
+      // nearby low hp survivors will move toward them (handled in AI)
+    }
+  }
+
+  // simple death check
+  for(const s of state.survivors){
+    if(s.hp <= 0 && !s.dead){
+      s.dead = true;
+      logEl('Survivor '+s.id+' died');
+    }
+  }
+  if(p.hp <= 0 && !p.dead){
+    p.dead = true; logEl('Pursuer died — survivors win!');
+  }
+
+  // update UI
+  updatePlayerPanel();
+}
+
+function handleSurvivorControls(s, dt){
+  if(s.status.stunned>0) return;
+  let moveX=0, moveY=0;
+  if(state.keys['w']) moveY -= 1;
+  if(state.keys['s']) moveY += 1;
+  if(state.keys['a']) moveX -= 1;
+  if(state.keys['d']) moveX += 1;
+  const len = Math.hypot(moveX,moveY) || 1;
+  s.x += (moveX/len) * s.currSpeed * 60 * dt;
+  s.y += (moveY/len) * s.currSpeed * 60 * dt;
+  // clamp
+  s.x = clamp(s.x, 12, CONFIG.canvasW-12);
+  s.y = clamp(s.y, 80, CONFIG.canvasH-12);
+  // ability switching (1-3)
+  if(state.keys['1']) s.chosenDeck = 0;
+  if(state.keys['2']) s.chosenDeck = 1;
+  if(state.keys['3']) s.chosenDeck = 2;
+  // reload
+  if(state.keys['r']){ ABILITIES.revolver.reload(s); state.keys['r']=false; }
+  // use ability E
+  if(state.keys['e']){ playerUseAbility(); state.keys['e']=false; }
+}
+
+function handlePursuerControls(p,dt){
+  if(p.status.stunned>0) return;
+  let moveX=0, moveY=0;
+  // arrow keys
+  const left = state.keys['arrowleft'], right = state.keys['arrowright'], up=state.keys['arrowup'], down=state.keys['arrowdown'];
+  if(p.status.inverted>0){
+    if(left) moveX += 1;
+    if(right) moveX -= 1;
+    if(up) moveY += 1;
+    if(down) moveY -= 1;
+  } else {
+    if(left) moveX -= 1;
+    if(right) moveX += 1;
+    if(up) moveY -= 1;
+    if(down) moveY += 1;
+  }
+  const len = Math.hypot(moveX,moveY) || 1;
+  const speedFactor = (p.status.slow?0.7:1);
+  p.x += (moveX/len) * p.speed * 60 * dt * speedFactor;
+  p.y += (moveY/len) * p.speed * 60 * dt * speedFactor;
+  p.x = clamp(p.x, 12, CONFIG.canvasW-12);
+  p.y = clamp(p.y, 12, CONFIG.canvasH-12);
+  // face vector
+  p.facing.x = moveX; p.facing.y = moveY;
+  // attack inputs: space = M1, q = invis, f = roar, l = lunge
+  if(state.keys[' ']){ performPursuerM1(); state.keys[' ']=false; }
+  if(state.keys['q']){ performPursuerInvis(); state.keys['q']=false; }
+  if(state.keys['f']){ performPursuerRoar(); state.keys['f']=false; }
+  if(state.keys['l']){ performPursuerLunge(); state.keys['l']=false; }
+}
+
+function nearestAliveSurvivor(){
+  let best=null; let bd=1e9;
+  for(const s of state.survivors){
+    if(s.hp<=0) continue;
+    const d = distance(state.pursuer, s);
+    if(d < bd){ bd = d; best = s; }
+  }
+  return best;
+}
+
+function aiPursuer(p, dt){
+  if(p.status.stunned>0) return;
+  const target = nearestAliveSurvivor();
+  if(!target) return;
+  // simple decision: if close, sometimes attack; if far, move closer
+  const d = distance(p, target);
+  if(d > 120){
+    // move towards
+    const dx = target.x - p.x, dy = target.y - p.y;
+    const dist = Math.hypot(dx,dy);
+    if(dist>0){
+      p.x += (dx/dist) * p.speed * 60 * dt;
+      p.y += (dy/dist) * p.speed * 60 * dt;
+    }
+  } else {
+    // select ability probabilistically
+    if(Math.random() < 0.02) { performPursuerM1(); }
+    if(Math.random() < 0.01 && p.abilities.lunge<=0){ performPursuerLunge(); }
+    if(Math.random() < 0.007 && p.abilities.roar<=0){ performPursuerRoar(); }
+    if(Math.random() < 0.005 && p.abilities.invis<=0){ performPursuerInvis(); }
+  }
+}
+
+// ----- Rendering -----
+function render(){
+  // clear
+  ctx.clearRect(0,0,CONFIG.canvasW,CONFIG.canvasH);
+  // draw arena (grid)
+  ctx.fillStyle = '#071018';
+  ctx.fillRect(0,0,CONFIG.canvasW,CONFIG.canvasH);
+  // draw some obstacles (simple)
+  ctx.fillStyle = '#0a0a0a';
+  for(let i=0;i<5;i++){
+    ctx.fillRect(120 + i*120, 220, 40, 120);
+  }
+  // draw survivors
+  for(const s of state.survivors){
+    drawSurvivor(s);
+  }
+  // draw pursuer
+  drawPursuer(state.pursuer);
+}
+
+function drawSurvivor(s){
+  ctx.save();
+  const x=s.x, y=s.y;
+  // body
+  ctx.beginPath();
+  ctx.fillStyle = s.hp<=0 ? '#4b0000' : '#27ae60';
+  ctx.arc(x,y,s.radius,0,Math.PI*2);
+  ctx.fill();
+  // overlay if player
+  if(s.isPlayer){
+    ctx.strokeStyle = '#ffd700';
+    ctx.lineWidth = 2; ctx.stroke();
+  }
+  // show ability HUD above
+  ctx.fillStyle = '#fff'; ctx.font='10px monospace';
+  ctx.textAlign='center';
+  ctx.fillText('HP:'+Math.round(s.hp), x, y-16);
+  // show deck names if chosen and option on
+  if(state.showAbilityNames){
+    const deck = s.decks[s.chosenDeck];
+    ctx.fillStyle='#ccc'; ctx.font='10px sans-serif';
+    ctx.fillText(ABILITIES[deck[0]].name + ' / ' + ABILITIES[deck[1]].name, x, y + 22);
+  }
+  ctx.restore();
+}
+
+function drawPursuer(p){
+  ctx.save();
+  const x=p.x, y=p.y;
+  // invis fade
+  if(p.status.invisible > 0){
+    ctx.globalAlpha = 0.35;
+  } else ctx.globalAlpha = 1.0;
+  ctx.fillStyle = '#d73a3a';
+  ctx.beginPath(); ctx.arc(x,y,p.radius,0,Math.PI*2); ctx.fill();
+  ctx.globalAlpha = 1.0;
+  // status icons
+  ctx.fillStyle = '#fff'; ctx.font='12px monospace'; ctx.textAlign='center';
+  ctx.fillText('Pursuer HP:'+Math.round(p.hp), x, y-22);
+  // overlays for stunned/inverted
+  if(p.status.stunned>0){
+    ctx.fillStyle='rgba(255,255,255,0.2)';
+    ctx.beginPath(); ctx.arc(x,y,p.radius+6,0,Math.PI*2); ctx.fill();
+  }
+  if(p.status.inverted>0){
+    ctx.fillStyle='#8b5eff'; ctx.font='10px sans-serif';
+    ctx.fillText('Inverted', x, y+26);
+  }
+  ctx.restore();
+}
+
+// ----- UI update -----
+function updatePlayerPanel(){
+  const panel = document.getElementById('playerPanel');
+  if(state.role==='survivor' && state.survivors[0]){
+    const s = state.survivors[0];
+    panel.innerHTML = `<div><b>Survivor (You)</b></div>
+      <div class="small">HP: ${Math.round(s.hp)}</div>
+      <div class="small">Deck ${s.chosenDeck+1}: ${ABILITIES[s.decks[s.chosenDeck][0]].name}, ${ABILITIES[s.decks[s.chosenDeck][1]].name}</div>
+      <div class="small">CDs: Taunt ${Math.round(s.cooldowns.taunt)}s Peel ${Math.round(s.cooldowns.peelslip)}s Care ${Math.round(s.cooldowns.caretaker)}s</div>
+      <div class="small">Revolver ammo: ${s.revolverAmmo}</div>`;
+  } else if(state.role==='killer' && state.pursuer){
+    const p = state.pursuer;
+    panel.innerHTML = `<div><b>Pursuer (You)</b></div>
+      <div class="small">HP: ${Math.round(p.hp)}</div>
+      <div class="small">Statuses: inv:${p.status.invisible.toFixed(1)} stun:${p.status.stunned.toFixed(1)} inverted:${p.status.inverted.toFixed(1)}</div>
+      <div class="small">Abilities cooldowns: Lunge ${Math.round(p.abilities.lunge)} Roar ${Math.round(p.abilities.roar)} Invi ${Math.round(p.abilities.invis)}</div>`;
+  } else {
+    panel.innerHTML = `<div><b>Spectator</b></div><div class="small">Watching AI</div>`;
+  }
+}
+
+// ----- Start: initial small demo prefill -----
+logEl('Welcome to Die of Death Mini prototype');
+
+</script>
+</body>
+</html>
